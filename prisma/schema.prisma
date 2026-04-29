@@ -1,0 +1,189 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Role {
+  admin
+  intern
+}
+
+enum Track {
+  API
+  gRPC
+  Mobile
+  Web
+  QA
+}
+
+enum QuestionType {
+  mcq
+  request_builder
+}
+
+enum SessionStatus {
+  pending
+  in_progress
+  completed
+  expired
+}
+
+enum CursorEventType {
+  move
+  click
+}
+
+model User {
+  id           String   @id @default(uuid())
+  login        String   @unique
+  name         String
+  role         Role     @default(intern)
+  track        Track?
+  passwordHash String   @map("password_hash")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  sessions         TestSession[]
+  questionsCreated Question[]
+
+  @@map("users")
+}
+
+model Question {
+  id         String       @id @default(uuid())
+  track      Track
+  type       QuestionType @default(mcq)
+  text       String
+  options    Json         // string[] for mcq, [] for request_builder
+  correctIdx Int?         @map("correct_idx") // null for request_builder
+
+  // Request-builder fields (null for mcq)
+  targetUrl         String? @map("target_url")
+  expectedMethod    String? @map("expected_method")
+  expectedStatus    Int?    @map("expected_status")
+  requiredHeaders   Json?   @map("required_headers")  // { "Content-Type": "application/json" }
+  requiredBody      Json?   @map("required_body")     // { "name": "John" } — "*" = any value
+  responseBodyMatch Json?   @map("response_body_match") // partial match on response
+
+  createdBy  String?  @map("created_by")
+  creator    User?    @relation(fields: [createdBy], references: [id], onDelete: SetNull)
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @updatedAt @map("updated_at")
+
+  sessionQuestions SessionQuestion[]
+  answers          Answer[]
+  cursorEvents     CursorEvent[]
+  requestAttempts  RequestAttempt[]
+
+  @@map("questions")
+}
+
+model TestConfig {
+  id                   Int      @id @default(1)
+  timeLimitMinutes     Int      @default(30) @map("time_limit_minutes")
+  passingScorePct      Int      @default(100) @map("passing_score_pct")
+  poolApi              Int      @default(5) @map("pool_api")
+  poolGrpc             Int      @default(3) @map("pool_grpc")
+  poolMobile           Int      @default(4) @map("pool_mobile")
+  poolWeb              Int      @default(4) @map("pool_web")
+  cursorTracking       Boolean  @default(true) @map("cursor_tracking")
+  trackTimePerQuestion Boolean  @default(true) @map("track_time_per_question")
+  allowNavigation      Boolean  @default(true) @map("allow_navigation")
+  copyProtection       Boolean  @default(false) @map("copy_protection")
+  updatedAt            DateTime @updatedAt @map("updated_at")
+
+  @@map("test_config")
+}
+
+model TestSession {
+  id              String        @id @default(uuid())
+  internId        String        @map("intern_id")
+  intern          User          @relation(fields: [internId], references: [id], onDelete: Cascade)
+  status          SessionStatus @default(pending)
+  startedAt       DateTime?     @map("started_at")
+  completedAt     DateTime?     @map("completed_at")
+  expiresAt       DateTime?     @map("expires_at")
+  totalQuestions  Int?          @map("total_questions")
+  correctAnswers  Int?          @map("correct_answers")
+  scorePct        Float?        @map("score_pct")
+  totalTimeSec    Int?          @map("total_time_sec")
+  mouseClicks     Int?          @map("mouse_clicks")
+  questionReturns Int?          @map("question_returns")
+  createdAt       DateTime      @default(now()) @map("created_at")
+
+  sessionQuestions SessionQuestion[]
+  answers          Answer[]
+  cursorEvents     CursorEvent[]
+  requestAttempts  RequestAttempt[]
+
+  @@map("test_sessions")
+}
+
+model SessionQuestion {
+  id         String      @id @default(uuid())
+  sessionId  String      @map("session_id")
+  session    TestSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  questionId String      @map("question_id")
+  question   Question    @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  position   Int
+
+  @@unique([sessionId, questionId])
+  @@unique([sessionId, position])
+  @@map("session_questions")
+}
+
+model Answer {
+  id           String      @id @default(uuid())
+  sessionId    String      @map("session_id")
+  session      TestSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  questionId   String      @map("question_id")
+  question     Question    @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  selectedIdx  Int?        @map("selected_idx")
+  isCorrect    Boolean?    @map("is_correct")
+  timeSpentSec Int         @default(0) @map("time_spent_sec")
+  isFlagged    Boolean     @default(false) @map("is_flagged")
+  attempts     Int         @default(0) // for request_builder
+
+  @@unique([sessionId, questionId])
+  @@map("answers")
+}
+
+model RequestAttempt {
+  id             String      @id @default(uuid())
+  sessionId      String      @map("session_id")
+  session        TestSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  questionId     String      @map("question_id")
+  question       Question    @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  attemptNumber  Int         @map("attempt_number")
+  method         String
+  url            String
+  headers        Json?
+  body           Json?
+  responseStatus Int?        @map("response_status")
+  responseBody   Json?       @map("response_body")
+  isCorrect      Boolean     @default(false) @map("is_correct")
+  errorDetails   String?     @map("error_details")
+  attemptedAt    DateTime    @default(now()) @map("attempted_at")
+
+  @@index([sessionId, questionId])
+  @@map("request_attempts")
+}
+
+model CursorEvent {
+  id         BigInt          @id @default(autoincrement())
+  sessionId  String          @map("session_id")
+  session    TestSession     @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  questionId String          @map("question_id")
+  question   Question        @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  eventType  CursorEventType @map("event_type")
+  x          Int
+  y          Int
+  occurredAt DateTime        @default(now()) @map("occurred_at")
+
+  @@index([sessionId, questionId])
+  @@map("cursor_events")
+}
